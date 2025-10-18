@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>4K Interactive Dot Sphere – Stable Final</title>
+  <style>
+    html,
+    body {
+      height: 100%;
+      margin: 0;
+      background: #070812;
+      color: #ddd;
+      font-family: Inter, system-ui, Arial
+    }
+
+    #info {
+      position: fixed;
+      left: 12px;
+      top: 12px;
+      z-index: 6;
+      opacity: 0.95
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%
+    }
+
+    .controls {
+      position: fixed;
+      left: 50%;
+      transform: translateX(-50%);
+      bottom: 24px;
+      display: flex;
+      gap: 14px;
+      z-index: 7
+    }
+
+    .btn {
+      width: 64px;
+      height: 64px;
+      border-radius: 999px;
+      border: 0;
+      background: #111217;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer
+    }
+
+    .btn:hover {
+      transform: translateY(-2px)
+    }
+
+    .btn.active {
+      background: linear-gradient(135deg, #1e90ff22, #79c2ff11);
+      outline: 2px solid rgba(121, 194, 255, 0.08)
+    }
+
+    .icon {
+      width: 28px;
+      height: 28px;
+      opacity: 0.95
+    }
+
+    .meter {
+      position: fixed;
+      left: 12px;
+      bottom: 24px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.03);
+      font-size: 13px;
+      z-index: 7
+    }
+
+    .small {
+      font-size: 13px;
+      opacity: 0.9
+    }
+  </style>
+</head>
+
+<body>
+  <div id="info">
+    <div style="font-weight:600;font-size:16px">4K Interactive Dot Sphere – Stable Final</div>
+    <div class="small">Stable, defensive build. If you still see an "Assignment to constant variable" error, please
+      paste the exact console stack trace (file + line) and your browser + how you opened the file (file:// vs http(s)).
+    </div>
+  </div>
+
+  <canvas id="c"></canvas>
+
+  <div class="controls">
+    <button id="startBtn" class="btn" title="Start listening">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+        <path d="M12 1v11" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path>
+        <path d="M18 8a6 6 0 0 1-12 0" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path>
+        <path d="M12 21v-4" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path>
+      </svg>
+    </button>
+    <button id="stopBtn" class="btn" title="Stop / Cancel">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+        <path d="M6 6l12 12M18 6L6 18" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path>
+      </svg>
+    </button>
+  </div>
+
+  <div id="meter" class="meter">Mic: idle • freq: – Hz • amp: 0.00</div>
+
+  <script type="module">
+    import * as THREE from 'https://unpkg.com/three@0.158.0/build/three.module.js';
+
+    // -------- CONFIG --------
+    let NUM_POINTS = 20000; // safe default
+    const RENDER_WIDTH = 3840;
+    const RENDER_HEIGHT = 2160;
+
+    const BASE_POINT_SIZE = 6.5;
+    const AMPLITUDE = 0.72;
+    const RADIUS = 1.0;
+    const INTERACTION_RADIUS = 0.45;
+    const FORCE_DECAY = 0.92;
+    const JITTER = 0.012;
+
+    const FFT_SIZE = 8192;
+    const SMOOTHING = 0.8;
+    // ------------------------
+
+    // DOM + renderer (let so it can be recreated safely)
+    let canvas = document.getElementById('c');
+    let renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(RENDER_WIDTH, RENDER_HEIGHT, false);
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+
+    let scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x05060a);
+
+    let camera = new THREE.PerspectiveCamera(50, RENDER_WIDTH / RENDER_HEIGHT, 0.1, 100);
+    camera.position.set(0, 0, 3.2);
+
+    // generate attributes
+    function makeFibonacciSpherePoints(N, radius) {
+      const pos = new Float32Array(N * 3);
+      const aSize = new Float32Array(N);
+      const aRand = new Float32Array(N);
+      const phi = Math.PI * (3 - Math.sqrt(5));
+      for (let i = 0; i < N; i++) {
+        const y = 1 - (i / (N - 1)) * 2;
+        const r = Math.sqrt(Math.max(0, 1 - y * y));
+        const theta = phi * i;
+        let x = Math.cos(theta) * r;
+        let z = Math.sin(theta) * r;
+        const nx = x, ny = y, nz = z;
+        let tx = -nz, ty = 0, tz = nx;
+        if (Math.abs(tx) < 1e-6 && Math.abs(tz) < 1e-6) { tx = 0; ty = nz; tz = -ny; }
+        const tlen = Math.hypot(tx, ty, tz) || 1; tx /= tlen; ty /= tlen; tz /= tlen;
+        const bx = ny * tz - nz * ty; const by = nz * tx - nx * tz; const bz = nx * ty - ny * tx;
+        const r1 = Math.random() * 2 - 1; const r2 = Math.random() * 2 - 1;
+        const jx = (tx * r1 + bx * r2) * JITTER; const jy = (ty * r1 + by * r2) * JITTER; const jz = (tz * r1 + bz * r2) * JITTER;
+        x = nx * radius + jx; const yy = ny * radius + jy; z = nz * radius + jz; // use 'yy' local to avoid shadowing errors
+        pos[3 * i] = x; pos[3 * i + 1] = yy; pos[3 * i + 2] = z;
+        const rnd = Math.random(); aRand[i] = rnd; aSize[i] = 0.6 + rnd * 1.0;
+      }
+      return { pos, aSize, aRand };
+    }
+
+    let attrs = makeFibonacciSpherePoints(NUM_POINTS, RADIUS);
+    let positions = attrs.pos;
+    let aSize = attrs.aSize;
+    let aRand = attrs.aRand;
+
+    let geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('aOriginal', new THREE.BufferAttribute(positions.slice(), 3));
+    geometry.setAttribute('aSize', new THREE.BufferAttribute(aSize, 1));
+    geometry.setAttribute('aRand', new THREE.BufferAttribute(aRand, 1));
+
+    // shaders
+    const vertexShader = `
+      attribute vec3 aOriginal;
+      attribute float aSize;
+      attribute float aRand;
+
+      uniform float uTime;
+      uniform vec2 uMouse;
+      uniform vec2 uPointerVel;
+      uniform float uForce;
+      uniform float uPointSize;
+      uniform float uAmplitude;
+      uniform float uInteractionRadius;
+      uniform float uAudioFreq;
+      uniform float uAudioAmp;
+
+      varying float vDepth;
+      varying float vRand;
+
+      void main(){
+        vec3 modelPos = aOriginal;
+        vec4 mv = modelViewMatrix * vec4(modelPos, 1.0);
+        vec4 clip = projectionMatrix * mv;
+        vec2 ndc = clip.xy / clip.w;
+        float d = length(ndc - uMouse);
+
+        float f = smoothstep(uInteractionRadius, 0.0, d);
+        f = pow(f, 1.4);
+
+        float phase = sin(uTime * (1.5 + aRand * 3.0) + aRand * 12.0);
+        float pulse = uForce * f * (0.6 + aRand * 1.4) * (0.8 + 0.2 * phase);
+
+        float audioForce = smoothstep(0.02, 0.0, length(vec3(0.0) - normalize(modelPos)));
+        float audioPulse = (uAudioAmp + uAudioFreq * 0.5) * (0.6 + aRand * 1.4) * (0.8 + 0.2 * phase);
+        pulse += audioPulse * 1.8;
+
+        vec3 normal = normalize(modelPos);
+        vec3 displaced = modelPos + normal * pulse * uAmplitude;
+
+        float velLen = length(uPointerVel);
+        vec3 tangentA = normalize(cross(normal, vec3(0.0, 1.0, 0.0)));
+        if (length(tangentA) < 0.001) tangentA = normalize(cross(normal, vec3(1.0, 0.0, 0.0)));
+        vec3 tangentB = normalize(cross(normal, tangentA));
+        float ang = aRand * 6.2831853;
+        vec3 tangent = cos(ang) * tangentA + sin(ang) * tangentB;
+
+        float lateralStrength = velLen * f * (0.02 + 0.09 * aRand) + uAudioAmp * uAudioFreq * 0.25;
+        displaced += tangent * lateralStrength;
+
+        displaced += normal * (0.02 * sin(uTime * (1.2 + aRand * 2.5) + aRand * 8.0)) * (1.0 - f);
+
+        vec4 mv2 = modelViewMatrix * vec4(displaced, 1.0);
+        gl_Position = projectionMatrix * mv2;
+
+        float size = uPointSize * aSize * (1.0 / -mv2.z);
+        gl_PointSize = clamp(size, 0.0, 180.0);
+
+        vDepth = -mv2.z;
+        vRand = aRand;
+      }
+    `;
+
+    const fragmentShader = `
+      precision mediump float;
+      varying float vDepth;
+      varying float vRand;
+      uniform vec3 uColor;
+      void main(){
+        vec2 uv = gl_PointCoord.xy - 0.5;
+        float d = length(uv);
+        float alpha = exp(-d * d * 9.0);
+        float core = smoothstep(0.0, 0.25, 1.0 - d);
+        vec3 col = uColor * (0.85 + 0.25 * vRand);
+        float depthFade = smoothstep(8.0, 2.0, vDepth);
+        gl_FragColor = vec4(col * core * depthFade, alpha * depthFade);
+        if (gl_FragColor.a < 0.01) discard;
+      }
+    `;
+
+    // material & points
+    let material = new THREE.ShaderMaterial({
+      vertexShader,
+      fragmentShader,
+      transparent: true,
+      depthTest: true,
+      blending: THREE.NormalBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uMouse: { value: new THREE.Vector2(10, 10) },
+        uPointerVel: { value: new THREE.Vector2(0, 0) },
+        uForce: { value: 0 },
+        uPointSize: { value: BASE_POINT_SIZE * (renderer.getPixelRatio() || 1) },
+        uAmplitude: { value: AMPLITUDE },
+        uInteractionRadius: { value: INTERACTION_RADIUS },
+        uColor: { value: new THREE.Color(0x79c2ff) },
+        uAudioFreq: { value: 0.0 },
+        uAudioAmp: { value: 0.0 }
+      }
+    });
+
+    let points = new THREE.Points(geometry, material);
+    scene.add(points);
+
+    // interaction
+    let pointerForce = 0.0;
+    let lastMouse = new THREE.Vector2(10, 10);
+
+    function onPointerMove(e) {
+      try {
+        const rect = renderer.domElement.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        const y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        if (material && material.uniforms && material.uniforms.uMouse) material.uniforms.uMouse.value.set(x, y);
+        pointerForce = Math.max(pointerForce, 1.0);
+        if (material && material.uniforms && material.uniforms.uForce) material.uniforms.uForce.value = pointerForce;
+      } catch (err) { console.error('onPointerMove error', err); }
+    }
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerdown', onPointerMove);
+
+    function onWindowResize() {
+      try {
+        const cssW = window.innerWidth; const cssH = window.innerHeight;
+        canvas.style.width = cssW + 'px'; canvas.style.height = cssH + 'px';
+        camera.aspect = cssW / cssH; camera.updateProjectionMatrix();
+        renderer.setSize(RENDER_WIDTH, RENDER_HEIGHT, false);
+      } catch (err) { console.error('resize error', err); }
+    }
+    window.addEventListener('resize', onWindowResize);
+    onWindowResize();
+
+    // AUDIO
+    let audioCtx = null, analyser = null, mediaStream = null, freqData = null, audioRunning = false;
+    let smoothFreq = 0.0, smoothAmp = 0.0;
+    const meter = document.getElementById('meter');
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+
+    function updateMeterText() {
+      try {
+        const freqText = smoothFreq > 0.001 ? Math.round(smoothFreq * 8000) + ' Hz' : '– Hz';
+        meter.textContent = 'Mic: ' + (audioRunning ? 'listening' : 'idle') + ' • freq: ' + freqText + ' • amp: ' + smoothAmp.toFixed(2);
+      } catch (e) { console.error('updateMeterText', e); }
+    }
+
+    async function startAudio() {
+      if (audioRunning) return;
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = audioCtx.createMediaStreamSource(mediaStream);
+        analyser = audioCtx.createAnalyser(); analyser.fftSize = FFT_SIZE; analyser.smoothingTimeConstant = SMOOTHING;
+        src.connect(analyser);
+        freqData = new Float32Array(analyser.frequencyBinCount);
+        audioRunning = true; startBtn.classList.add('active'); stopBtn.classList.remove('active'); updateMeterText();
+      } catch (err) { console.error('Microphone access error', err); alert('Microphone access denied or not available.'); }
+    }
+
+    function stopAudio() {
+      if (!audioRunning) return;
+      try {
+        if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+        if (audioCtx) { try { audioCtx.close(); } catch (e) { } audioCtx = null; }
+      } finally {
+        audioRunning = false; analyser = null; freqData = null; startBtn.classList.remove('active'); stopBtn.classList.add('active');
+        try { if (material && material.uniforms) { material.uniforms.uAudioAmp.value = 0.0; material.uniforms.uAudioFreq.value = 0.0; } } catch (e) { }
+        smoothAmp = 0.0; smoothFreq = 0.0; updateMeterText();
+      }
+    }
+
+    function analyzeAudio() {
+      try {
+        if (!audioRunning || !analyser || !freqData) return;
+        analyser.getFloatFrequencyData(freqData);
+        
+        let maxDb = -Infinity, maxIdx = -1, energy = 0.0;
+        for (let i = 0; i < freqData.length; i++) { 
+          const v = freqData[i]; 
+          if (v > maxDb) { maxDb = v; maxIdx = i; } 
+          energy += Math.max(0, v + 100.0) / 100.0;
+        }
+        
+        const sampleRate = audioCtx ? audioCtx.sampleRate : 44100;
+        const freq = maxIdx > 0 ? (maxIdx * sampleRate / analyser.fftSize) : 0.0;
+        const amp = Math.min(1.0, energy / freqData.length * 0.5);
+        
+        const minF = 50, maxF = 8000; 
+        let normFreq = 0.0; 
+        if (freq > minF) { 
+          normFreq = Math.min(1.0, (freq - minF) / (maxF - minF)); 
+        }
+        
+        smoothFreq = smoothFreq * 0.75 + normFreq * 0.25; 
+        smoothAmp = smoothAmp * 0.7 + amp * 0.3;
+        
+        if (material && material.uniforms) { 
+          material.uniforms.uAudioAmp.value = smoothAmp; 
+          material.uniforms.uAudioFreq.value = smoothFreq; 
+        }
+        updateMeterText();
+      } catch (e) { console.error('analyzeAudio error', e); }
+    }
+
+    startBtn.addEventListener('click', async () => { await startAudio(); });
+    stopBtn.addEventListener('click', () => { stopAudio(); });
+
+    // ANIMATE
+    let clock = new THREE.Clock();
+    function animate() {
+      try {
+        const dt = Math.max(1e-6, clock.getDelta()); const t = clock.getElapsedTime(); if (material && material.uniforms && material.uniforms.uTime) material.uniforms.uTime.value = t;
+        if (material && material.uniforms && material.uniforms.uMouse && material.uniforms.uPointerVel) { const currentMouse = material.uniforms.uMouse.value.clone(); let vel = currentMouse.clone().sub(lastMouse).divideScalar(dt); vel.multiplyScalar(0.06); if (vel.length() > 2.5) vel.setLength(2.5); material.uniforms.uPointerVel.value.lerp(vel, 0.22); lastMouse.copy(currentMouse); }
+        pointerForce *= FORCE_DECAY; if (pointerForce < 0.0005) pointerForce = 0; if (material && material.uniforms && material.uniforms.uForce) material.uniforms.uForce.value = pointerForce;
+        if (audioRunning) analyzeAudio(); if (points) { points.rotation.y += 0.0025; points.rotation.x += 0.0006; }
+        renderer.render(scene, camera);
+      } catch (err) { console.error('animate error', err); }
+      requestAnimationFrame(animate);
+    }
+    requestAnimationFrame(animate);
+
+    // debug API
+    window.__dotSphere = Object.assign(window.__dotSphere || {}, {
+      startAudio() { return startAudio(); },
+      stopAudio() { stopAudio(); },
+      isAudioRunning() { return audioRunning; },
+      setNumPoints(n) { try { const newN = Math.max(1000, Math.floor(n)); NUM_POINTS = newN; const newAttrs = makeFibonacciSpherePoints(NUM_POINTS, RADIUS); try { geometry.dispose(); } catch (e) { } geometry = new THREE.BufferGeometry(); geometry.setAttribute('position', new THREE.BufferAttribute(newAttrs.pos, 3)); geometry.setAttribute('aOriginal', new THREE.BufferAttribute(newAttrs.pos.slice(), 3)); geometry.setAttribute('aSize', new THREE.BufferAttribute(newAttrs.aSize, 1)); geometry.setAttribute('aRand', new THREE.BufferAttribute(newAttrs.aRand, 1)); if (points) scene.remove(points); points = new THREE.Points(geometry, material); scene.add(points); } catch (e) { console.error('setNumPoints error', e); } }
+    });
+
+  </script>
+</body>
+
+</html>
